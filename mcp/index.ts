@@ -5,7 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { createPublicClient, http, isAddress } from "viem";
+import { type Address, createPublicClient, http, isAddress } from "viem";
 import { mainnet } from "viem/chains";
 import { normalize } from "viem/ens";
 import { z } from "zod";
@@ -92,8 +92,22 @@ for (const token of tokens) {
 // Client for ENS resolution
 const publicClient = createPublicClient({
   chain: mainnet,
-  transport: http("https://quickrpc.com/api/eth"),
+  // One retry, a second later so that a per-second rate limit can reset. When the
+  // RPC is down this gives up after about 11 seconds (viem's defaults take about 40).
+  transport: http("https://quickrpc.com/api/eth", {
+    timeout: 5_000,
+    retryCount: 1,
+    retryDelay: 1_000,
+  }),
 });
+
+// Accepts an address with or without "0x". All-uppercase hex carries no checksum,
+// so it is read as lowercase. Mixed case must be a valid checksum.
+function parseAddress(input: string): Address | null {
+  const hex = input.replace(/^0x/i, "");
+  const address = `0x${hex === hex.toUpperCase() ? hex.toLowerCase() : hex}`;
+  return isAddress(address) ? address : null;
+}
 
 // Create server
 const server = new McpServer({
@@ -117,23 +131,23 @@ server.tool(
     let resolvedAddress: string | null = null;
     let ensName: string | null = null;
 
-    if (isAddress(input)) {
-      resolvedAddress = input;
+    const inputAddress = parseAddress(input);
+    if (inputAddress) {
+      resolvedAddress = inputAddress;
       // Reverse-resolve ENS name
       try {
-        ensName = await publicClient.getEnsName({ address: input });
+        ensName = await publicClient.getEnsName({ address: inputAddress });
       } catch {
         // ENS reverse resolution failed, continue without it
       }
     } else {
       // Treat as ENS name
       try {
-        const address = await publicClient.getEnsAddress({
-          name: normalize(input),
-        });
+        const name = normalize(input);
+        const address = await publicClient.getEnsAddress({ name });
         if (address) {
           resolvedAddress = address;
-          ensName = input;
+          ensName = name;
         }
       } catch {
         // ENS resolution failed
